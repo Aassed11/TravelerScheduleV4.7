@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Android 12 이상 백업/기기 이전 규칙.
+    일정 DB는 백업하되, 기기에 묶여야 하는 상태(로그인 세션 표시, 앱 잠금 PIN, 동기화 기준 시각, 알림 기록)는 제외합니다.
+    복원된 기기에서는 다시 로그인한 뒤 클라우드와 전체 비교 동기화를 합니다.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="traveler_app_lock.xml" />
+        <exclude domain="sharedpref" path="traveler_auth_state.xml" />
+        <exclude domain="sharedpref" path="traveler_sync_state.xml" />
+        <exclude domain="sharedpref" path="traveler_reminder_state.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="traveler_app_lock.xml" />
+        <exclude domain="sharedpref" path="traveler_auth_state.xml" />
+        <exclude domain="sharedpref" path="traveler_sync_state.xml" />
+        <exclude domain="sharedpref" path="traveler_reminder_state.xml" />
+    </device-transfer>
+</data-extraction-rules>
