@@ -122,6 +122,7 @@ import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.FirebaseTooManyRequestsException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
@@ -171,6 +172,21 @@ private const val RECENT_PREFS = "traveler_recent_schedules"
 private const val REMINDER_STATE_PREFS = "traveler_reminder_state"
 private const val DEADLINE_REMINDER_PREF = "deadline_reminders_enabled"
 private const val SPLASH_DURATION_MS = 1_500L
+private const val SESSION_LOST_REASON = "session_lost_reason"
+
+/** 로그인 토큰 갱신이 거부된 이유를 사람이 읽을 수 있게 정리합니다(관리자 진단용 코드 포함). */
+private fun sessionErrorReason(error: Throwable): String {
+    val raw = error.message.orEmpty()
+    return when {
+        error is FirebaseAuthInvalidUserException ->
+            "계정이 삭제·사용 중지되었거나 다른 기기에서 비밀번호가 바뀌었습니다 · ${error.errorCode}"
+        raw.contains("API_KEY_SERVICE_BLOCKED") || raw.contains("securetoken", ignoreCase = true) ||
+            raw.contains("are blocked", ignoreCase = true) ->
+            "Firebase API 키에서 로그인 갱신(Token Service API)이 차단되어 있습니다 · 관리자 설정 확인 필요"
+        error is FirebaseAuthException -> "로그인 갱신 실패 · ${error.errorCode}"
+        else -> "로그인 갱신 실패 · ${error.javaClass.simpleName}: ${raw.take(120)}"
+    }
+}
 
 /**
  * 시작 징글. 무음·진동 모드에서는 재생하지 않고, 알림음 계열(sonification)로 재생합니다.
@@ -1293,6 +1309,19 @@ private fun TravelerApp(
             } else if (explicitLogoutRequested || !hadPersistedSession) {
                 authUser = null
                 authInitialized = true
+            } else if (authUser != null) {
+                // 사용자가 로그아웃하지 않았는데 사용 중에 Firebase가 세션을 끊은 경우(토큰 갱신 실패 등).
+                // 예전에는 이 신호를 무시해 화면은 로그인된 것처럼 보이다가 다음 실행 때 로그인 화면이 나왔습니다.
+                val reason = authPrefs.getString(SESSION_LOST_REASON, null)
+                    ?: "로그인 세션이 서버에서 만료되었습니다."
+                authPrefs.edit()
+                    .putBoolean("had_session", false)
+                    .putString(SESSION_LOST_REASON, reason)
+                    .apply()
+                hadPersistedSession = false
+                authUser = null
+                authInitialized = true
+                authMessage = "다시 로그인해 주세요. ($reason)"
             }
         }
         auth.addAuthStateListener(listener)
@@ -1313,10 +1342,16 @@ private fun TravelerApp(
                 delay(100)
             }
             if (auth.currentUser == null) {
+                val reason = authPrefs.getString(SESSION_LOST_REASON, null)
                 hadPersistedSession = false
                 authPrefs.edit().putBoolean("had_session", false).apply()
                 authUser = null
                 authInitialized = true
+                authMessage = if (reason != null) {
+                    "이전 로그인이 해제되었습니다. ($reason)"
+                } else {
+                    "기기에 저장된 로그인 정보가 없습니다. 앱을 삭제 후 다시 설치했거나 앱 데이터가 삭제된 경우 다시 로그인해야 합니다."
+                }
             }
         } else if (!hadPersistedSession) {
             authInitialized = true
@@ -1576,6 +1611,22 @@ private fun TravelerApp(
 
     LaunchedEffect(authUser?.uid) {
         if (authUser != null) {
+            // 로그인 토큰을 확인합니다. 만료(1시간)된 경우 여기서 갱신되며,
+            // 갱신이 거부되면 그 이유를 저장해 두었다가 로그인 화면에 보여줍니다.
+            val user = auth.currentUser
+            if (user != null) {
+                val check = runCatching { user.getIdToken(false).await() }
+                val error = check.exceptionOrNull()
+                when {
+                    error == null -> authPrefs.edit()
+                        .remove(SESSION_LOST_REASON)
+                        .putLong("token_ok_at", System.currentTimeMillis())
+                        .apply()
+                    error is kotlinx.coroutines.CancellationException -> throw error
+                    error is FirebaseNetworkException -> Unit // 오프라인은 세션 문제가 아님
+                    else -> authPrefs.edit().putString(SESSION_LOST_REASON, sessionErrorReason(error)).apply()
+                }
+            }
             vm.syncCloud()
             vm.purgeExpiredTrash()
         }
